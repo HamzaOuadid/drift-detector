@@ -8,11 +8,15 @@ healthy system has a brief window, on every legitimate edit, where the
 source has changed and the index hasn't caught up *yet* -- the indexer just
 hasn't run. Alerting on that window would train operators to ignore alerts.
 
-So the job never alerts on a raw mismatch immediately. It tracks each
-mismatching (document_id, section_id) as a *candidate* in the
-``drift_candidates`` table, remembering the first moment it was observed.
-Only once a candidate has survived for at least ``grace_period_seconds``
-does it get promoted to a confirmed :class:`~drift_detector.models.DriftEvent`,
+So the job doesn't alert on a raw mismatch until it has survived for at
+least ``grace_period_seconds``. It tracks each mismatching (document_id,
+section_id) as a *candidate* in the ``drift_candidates`` table, remembering
+the first moment it was observed. With a positive grace period this means
+at least one extra reconciliation pass has to see the same mismatch before
+anything fires; with ``grace_period_seconds=0`` (used in the demo CLI for
+instant feedback) a mismatch confirms on the very first pass that sees it,
+since its age is already >= 0. Once a candidate's age clears the threshold
+it gets promoted to a confirmed :class:`~drift_detector.models.DriftEvent`,
 written to ``drift_events``, and alerted on. If the mismatch resolves before
 the grace period elapses (the indexer caught up), the candidate is deleted
 and nothing is ever recorded or alerted -- that's what keeps the
@@ -67,17 +71,25 @@ def _update_candidates(
         if row is None or row["drift_type"] != event.drift_type:
             # New candidate, or the mismatch changed shape (e.g. 'missing'
             # became 'stale' because it got half-indexed) -- restart the clock.
-            db.upsert_candidate(
-                conn, document_id, section_id, event.drift_type, now_iso, confirmed=False
-            )
-            continue
+            first_detected_at = now_iso
+            already_confirmed = False
+        else:
+            first_detected_at = row["first_detected_at"]
+            already_confirmed = bool(row["confirmed"])
 
-        already_confirmed = bool(row["confirmed"])
-        age = (now - _parse_iso(row["first_detected_at"])).total_seconds()
-        if not already_confirmed and age >= grace_period_seconds:
-            db.upsert_candidate(
-                conn, document_id, section_id, event.drift_type, row["first_detected_at"], confirmed=True
-            )
+        age = (now - _parse_iso(first_detected_at)).total_seconds()
+        confirm_now = (not already_confirmed) and age >= grace_period_seconds
+
+        db.upsert_candidate(
+            conn,
+            document_id,
+            section_id,
+            event.drift_type,
+            first_detected_at,
+            confirmed=already_confirmed or confirm_now,
+        )
+
+        if confirm_now:
             newly_confirmed.append(
                 DriftEvent(
                     document_id,
