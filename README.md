@@ -93,7 +93,7 @@ lists PostgreSQL under "Environment & Setup" but nothing in the data model
 needs anything Postgres-specific.
 
 ```bash
-git clone <this-repo>
+git clone https://github.com/HamzaOuadid/drift-detector.git
 cd drift-detector
 pip install -e ".[dev]"
 ```
